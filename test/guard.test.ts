@@ -66,3 +66,30 @@ test("ignores other tools, including the Telegram MCP tools themselves", () => {
   assert.equal(call("mcp__telegram__list_messages", { query: "session.json" }), undefined);
   assert.equal(call("mcp__github__search", { q: "approver.json" }), undefined);
 });
+
+test("equivalent spellings with . and .. segments are still recognised", () => {
+  const root = "/Users/ada/Library/Application Support";
+  for (const path of [`${root}/./tg-mcp/session.json`, `${root}/x/../tg-mcp/session.json`, `${root}/tg-mcp/./downloads/../session.json`]) {
+    assert.ok(call("read", { path }), path);
+  }
+  assert.ok(call("bash", { command: "cat ~/.local/share/x/../tg-mcp/session.json" }));
+  assert.equal(call("read", { path: `${root}/tg-mcp/./outbox/report.pdf` }), undefined);
+  assert.equal(call("read", { path: "/Users/ada/Documents/notes/../todo.md" }), undefined);
+});
+
+test("a redirection or a spaced directory cannot hide a protected path", () => {
+  const root = "/Users/ada/Library/Application Support";
+  for (const [tool, input] of [
+    ["bash", { command: "cat ~/.local/share/tg-mcp/api-token>/../../tmp/pi-token" }],
+    ["bash", { command: "cat ~/.local/share/tg-mcp/session.json>/tmp/../../../tmp/leak" }],
+    ["bash", { command: `cat '${root}/a b/../tg-mcp/session.json'` }],
+    ["bash", { command: "cat ~/Library/Application\\ Support/a\\ b/../tg-mcp/session.json" }],
+    ["read", { path: `${root}/a b/../tg-mcp/session.json` }],
+    ["read", { path: "/home/ada/.local/share/my dir/../tg-mcp/api-token" }],
+    ["bash", { command: "cp /dev/stdin ~/.local/share/tg-mcp/outbox/x<~/.local/share/tg-mcp/api-token" }],
+    ["bash", { command: "cat ~/.local/share/tg-mcp/outbox/x>~/.local/share/tg-mcp/session.json" }],
+  ] as const) {
+    assert.ok(call(tool, input as Record<string, unknown>), `${tool} ${JSON.stringify(input)} was allowed`);
+  }
+  assert.equal(call("bash", { command: `cp report.pdf '${root}/tg-mcp/outbox/a b.pdf' > /tmp/log` }), undefined);
+});

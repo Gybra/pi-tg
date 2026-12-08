@@ -12,7 +12,19 @@ const DATA_DIR_SUFFIXES = ["application support/tg-mcp", ".local/share/tg-mcp", 
 // Bridge commands that pair an approver, store credentials, log in or out, or delete data.
 const PROTECTED_COMMAND = /(^|[\s/"'])pair-pi\b|tg-mcp(\.exe)?["']?\s+(set-app|login|logout|uninstall|setup)\b/;
 
-const normalize = (s: string) => s.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/\/{2,}/g, "/").toLowerCase();
+// "/./" is dropped here: unlike "dir/..", it can never hide a path across a shell operator.
+const normalize = (s: string) => s.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/\.(?=\/)/g, "").toLowerCase();
+// The same text with "." and "dir/.." segments resolved. A segment may hold spaces but never crosses
+// a quote or a shell operator, so a redirection cannot hide a protected path.
+function resolveSegments(text: string): string {
+  const end = "(?=[/\\s\"'`;|&<>]|$)";
+  let resolved = text.replace(new RegExp(`/\\.${end}`, "g"), "");
+  for (let before = ""; before !== resolved; ) {
+    before = resolved;
+    resolved = resolved.replace(new RegExp(`/(?!\\.\\.${end})[^/"'\`;|&<>\\n]+/\\.\\.${end}`), "");
+  }
+  return resolved;
+}
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Returns why the call is blocked, or undefined when it may run. */
@@ -21,15 +33,21 @@ export function protectedToolCall(event: { toolName: string; input: Record<strin
   const value = field && event.input[field];
   if (typeof value !== "string") return undefined;
   const dataRoots = [normalize(paths.dataDir), ...DATA_DIR_SUFFIXES].filter(Boolean);
-  let text = normalize(value);
-  // The outbox holds files staged for sending (each still reviewed by the user) and
-  // downloads holds received attachments the user may ask the model to work with.
-  for (const root of dataRoots) {
-    text = text.replace(new RegExp(`${escapeRegExp(root)}/(?:outbox|downloads)(?:/[^\\s"'\`;|&]*)?`, "g"), (match) => (match.includes("..") ? match : ""));
-  }
   // The install directory and config file also match by name, so ~ or $HOME spellings are caught.
   const protectedRoots = [...dataRoots, normalize(paths.installDir), normalize(paths.configFile), "pi-tg-bridge", "pi-tg.json"].filter(Boolean);
-  if (protectedRoots.some((root) => text.includes(root)) || (field === "command" && PROTECTED_COMMAND.test(text))) {
+  // The text as written and with its segments resolved: either one reaching a protected path blocks the call.
+  const exposes = (written: string): boolean => {
+    let text = written;
+    // The outbox holds files staged for sending (each still reviewed by the user) and
+    // downloads holds received attachments the user may ask the model to work with.
+    // An allowed path ends at a space, a quote or a shell operator, redirections included.
+    for (const root of dataRoots) {
+      text = text.replace(new RegExp(`${escapeRegExp(root)}/(?:outbox|downloads)(?:/[^\\s"'\`;|&<>]*)?`, "g"), (match) => (match.includes("..") ? match : ""));
+    }
+    return protectedRoots.some((root) => text.includes(root)) || (field === "command" && PROTECTED_COMMAND.test(text));
+  };
+  const text = normalize(value);
+  if (exposes(text) || exposes(resolveSegments(text))) {
     return "Blocked: the Telegram bridge's session, credentials, login and pairing are off limits to the model. Only the bridge's outbox and downloads folders may be used. Ask the user to do this themselves.";
   }
   return undefined;
