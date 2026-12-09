@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext, type ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { createApprovalController, createSessionSigner, destroySessionSigner, isOutgoingTelegramCall } from "../src/approval.ts";
 import { bridgeStatus, pairPi, runBridgeCommand, setApp, startLogin } from "../src/bridge-cli.ts";
@@ -37,13 +37,32 @@ export default function (pi: ExtensionAPI): void {
 
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 const NOT_SET_UP = "Telegram is not set up in Pi yet: the user can run /telegram-setup. Nothing was sent.";
-const BRIDGE_CONFLICT =
-  "pi-messaging-bridge is installed: remove pi-tg (pi remove npm:@gybra/pi-tg), restart Pi, and manage Telegram from /messaging instead (any existing bridge is reused).";
+
+function packageNameAt(dir: string): string | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name?: unknown };
+    return typeof raw.name === "string" ? raw.name : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function isMessagingBridgeCommand(command: { name: string; source?: string; sourceInfo?: { path?: string; source?: string; baseDir?: string } }): boolean {
   if (command.source !== "extension" || !/^messaging(?::[1-9]\d*)?$/.test(command.name)) return false;
-  const where = [command.sourceInfo?.source, command.sourceInfo?.baseDir, command.sourceInfo?.path].filter(Boolean).join("\n");
-  return /(?:^|[/\\:@])pi-messaging-bridge(?:$|[/\\@#]|\.git(?:$|#))/.test(where);
+  const info = command.sourceInfo;
+  if (!info) return false;
+  // For npm packages, trust only the exact package specifier (never ancestor folders in path).
+  if (info.source?.startsWith("npm:")) return /^npm:pi-messaging-bridge(?:@|$)/.test(info.source);
+  const path = info.path;
+  let root = info.baseDir;
+  if (root && path) {
+    const rel = relative(root, path).split(sep);
+    if (rel[0] === ".." || rel.includes(".pi") || rel.includes("node_modules")) return false;
+  } else if (!root && path) {
+    const parent = dirname(path);
+    root = basename(parent) === "extensions" && basename(dirname(parent)) !== ".pi" ? dirname(parent) : parent;
+  }
+  return root ? packageNameAt(root) === "pi-messaging-bridge" : false;
 }
 
 function describe(s: BridgeStatus, pairing: string): string {
@@ -64,7 +83,10 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
 
   const bridgePath = async () => (await loadConfig(configPath(deps.agentDir)).catch(() => null))?.bridgePath;
   // pi-messaging-bridge yields Telegram to pi-tg when both are loaded, so keep working here and warn instead of deadlocking.
-  const hasMessagingBridge = () => pi.getCommands().some(isMessagingBridgeCommand);
+  const messagingBridgeCommand = () => {
+    const match = pi.getCommands().find(isMessagingBridgeCommand);
+    return match ? `/${match.name}` : undefined;
+  };
 
   async function getClient(path: string): Promise<BridgeClient> {
     client ??= await deps.connect(path);
@@ -109,9 +131,10 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
 
   pi.on("session_start", async (_event, ctx) => {
     signer ??= deps.createSigner();
-    if (hasMessagingBridge()) {
+    const bridgeCommand = messagingBridgeCommand();
+    if (bridgeCommand) {
       ctx.ui.notify(
-        "pi-messaging-bridge is also installed, so it leaves Telegram to pi-tg. Remove pi-tg (pi remove npm:@gybra/pi-tg) and restart Pi to manage Telegram from /messaging — any existing bridge is reused.",
+        `pi-messaging-bridge is also installed, so it leaves Telegram to pi-tg. Remove pi-tg (pi remove npm:@gybra/pi-tg) and restart Pi to manage Telegram from ${bridgeCommand} — any existing bridge is reused.`,
         "warning",
       );
     }
@@ -209,7 +232,13 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   pi.registerCommand("telegram-setup", {
     description: "Set up Telegram for Pi step by step: install the bridge, create API credentials, log in and start it",
     handler: async (args, ctx) => {
-      if (hasMessagingBridge()) return ctx.ui.notify(BRIDGE_CONFLICT, "warning");
+      const bridgeCommand = messagingBridgeCommand();
+      if (bridgeCommand) {
+        return ctx.ui.notify(
+          `pi-messaging-bridge is installed: remove pi-tg (pi remove npm:@gybra/pi-tg), restart Pi, and manage Telegram from ${bridgeCommand} instead (any existing bridge is reused).`,
+          "warning",
+        );
+      }
       if (!interactive(ctx)) return ctx.ui.notify("Telegram setup needs Pi's interactive terminal.", "error");
       try {
         const path = await chooseBridge(ctx, args.trim());
