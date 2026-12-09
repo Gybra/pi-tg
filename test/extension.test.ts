@@ -67,7 +67,9 @@ function statefulBridge(initial: Partial<State> = {}) {
   };
 }
 
-function fakePi(extraCommands: string[] = []) {
+type ExtraCommand = { name: string; source: "extension" | "prompt" | "skill"; sourceInfo?: { path?: string; source?: string; baseDir?: string } };
+
+function fakePi(extraCommands: ExtraCommand[] = []) {
   const handlers = new Map<string, Handler>();
   const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
   const registered: unknown[] = [];
@@ -90,7 +92,7 @@ function fakePi(extraCommands: string[] = []) {
       commands.set(name, options.handler);
     },
     getCommands() {
-      return [...commands.keys(), ...extraCommands].map((name) => ({ name }));
+      return [...[...commands.keys()].map((name) => ({ name, source: "extension" as const })), ...extraCommands];
     },
   };
   return {
@@ -435,7 +437,9 @@ test("/telegram-uninstall removes a bridge the extension downloaded, never one t
 test("when pi-messaging-bridge is installed, warns on startup, blocks /telegram-setup, and keeps existing setups working", posix, async () => {
   const d = deps();
   const bridge = statefulBridge({ running: true, configured: true, loggedIn: true, autostart: true });
-  const { pi, command, emit, registered } = fakePi(["messaging"]);
+  const { pi, command, emit, registered } = fakePi([
+    { name: "messaging", source: "extension", sourceInfo: { source: "npm:pi-messaging-bridge", path: "/pkg/pi-messaging-bridge/extensions/index.ts" } },
+  ]);
   setup(pi as never, d.deps);
 
   // Unconfigured: /telegram-setup is blocked without writing config, asking prompts or calling the bridge.
@@ -458,4 +462,35 @@ test("when pi-messaging-bridge is installed, warns on startup, blocks /telegram-
   const statusUi = uiCtx();
   await command("telegram-status", "", statusUi.ctx);
   assert.match(statusUi.notes.join("\n"), /online.*logged in/s);
+
+  // Disambiguated invocation name from pi-messaging-bridge (when another extension also registers /messaging) is detected too.
+  const disambiguated = fakePi([
+    { name: "messaging:1", source: "extension", sourceInfo: { source: "npm:other-ext", path: "/pkg/other-ext/index.ts" } },
+    { name: "messaging:2", source: "extension", sourceInfo: { path: "/opt/pi-messaging-bridge/extensions/index.ts" } },
+  ]);
+  setup(disambiguated.pi as never, deps().deps);
+  const disambUi = uiCtx({ confirm: [true] });
+  await disambiguated.command("telegram-setup", bridge.path, disambUi.ctx);
+  assert.match(disambUi.notes.join("\n"), /pi-messaging-bridge/);
+  assert.deepEqual(disambUi.asked, []);
+});
+
+test("an unrelated /messaging prompt or extension does not block /telegram-setup or warn on startup", posix, async () => {
+  const d = deps();
+  const bridge = statefulBridge({ running: true, configured: true, loggedIn: true, autostart: true });
+  const { pi, command, emit } = fakePi([
+    { name: "messaging", source: "prompt", sourceInfo: { source: "local", path: "/prompts/pi-messaging-bridge/messaging.md" } },
+    { name: "messaging", source: "extension", sourceInfo: { source: "npm:other-messaging", path: "/pkg/pi-messaging-bridge-extra/index.ts" } },
+  ]);
+  setup(pi as never, d.deps);
+
+  const startUi = uiCtx();
+  await emit("session_start", start, startUi.ctx);
+  assert.deepEqual(startUi.notes, []);
+
+  // /telegram-setup proceeds to ask the user instead of hitting the conflict block.
+  const setupUi = uiCtx({ confirm: [false] });
+  await command("telegram-setup", bridge.path, setupUi.ctx);
+  assert.ok(setupUi.asked.some((q) => /Use this Telegram bridge/.test(q)));
+  assert.deepEqual(setupUi.notes, []);
 });

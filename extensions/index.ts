@@ -40,6 +40,12 @@ const NOT_SET_UP = "Telegram is not set up in Pi yet: the user can run /telegram
 const BRIDGE_CONFLICT =
   "pi-messaging-bridge is installed: remove pi-tg (pi remove npm:@gybra/pi-tg), restart Pi, and manage Telegram from /messaging instead (any existing bridge is reused).";
 
+function isMessagingBridgeCommand(command: { name: string; source?: string; sourceInfo?: { path?: string; source?: string; baseDir?: string } }): boolean {
+  if (command.source !== "extension" || !/^messaging(?::[1-9]\d*)?$/.test(command.name)) return false;
+  const where = [command.sourceInfo?.source, command.sourceInfo?.baseDir, command.sourceInfo?.path].filter(Boolean).join("\n");
+  return /(?:^|[/\\:@])pi-messaging-bridge(?:$|[/\\@#]|\.git(?:$|#))/.test(where);
+}
+
 function describe(s: BridgeStatus, pairing: string): string {
   const bridge = s.running ? s.state.replaceAll("_", " ") : "not running";
   const account = s.logged_in ? "logged in" : s.configured ? "not logged in" : "not set up";
@@ -58,7 +64,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
 
   const bridgePath = async () => (await loadConfig(configPath(deps.agentDir)).catch(() => null))?.bridgePath;
   // pi-messaging-bridge yields Telegram to pi-tg when both are loaded, so keep working here and warn instead of deadlocking.
-  const hasMessagingBridge = () => pi.getCommands().some((c) => c.name === "messaging");
+  const hasMessagingBridge = () => pi.getCommands().some(isMessagingBridgeCommand);
 
   async function getClient(path: string): Promise<BridgeClient> {
     client ??= await deps.connect(path);
