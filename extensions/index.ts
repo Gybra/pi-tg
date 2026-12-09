@@ -59,10 +59,14 @@ function isMessagingBridgeCommand(command: { name: string; source?: string; sour
     const rel = relative(root, path).split(sep);
     if (rel[0] === ".." || rel.includes(".pi") || rel.includes("node_modules")) return false;
   } else if (!root && path) {
-    const parent = dirname(path);
-    root = basename(parent) === "extensions" && basename(dirname(parent)) !== ".pi" ? dirname(parent) : parent;
+    root = dirname(path);
   }
-  return root ? packageNameAt(root) === "pi-messaging-bridge" : false;
+  if (!root) return false;
+  if (packageNameAt(root) === "pi-messaging-bridge") return true;
+  // Loading extensions/index.ts directly sets baseDir to extensions/; step up once unless inside .pi/.
+  return basename(root) === "extensions" && basename(dirname(root)) !== ".pi" && (!path || (dirname(path) === root && basename(path) === "index.ts"))
+    ? packageNameAt(dirname(root)) === "pi-messaging-bridge"
+    : false;
 }
 
 function describe(s: BridgeStatus, pairing: string): string {

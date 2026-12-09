@@ -479,6 +479,17 @@ test("when pi-messaging-bridge is installed, warns on startup, blocks /telegram-
   await disambiguated.command("telegram-setup", bridge.path, disambSetup.ctx);
   assert.match(disambSetup.notes.join("\n"), /pi-messaging-bridge.*\/messaging:2/s);
   assert.deepEqual(disambSetup.asked, []);
+
+  // Loading the bridge directly by entry file sets baseDir to extensions/; still detected.
+  const entryDir = join(localCheckout, "extensions");
+  const byFile = fakePi([
+    { name: "messaging:2", source: "extension", sourceInfo: { source: join(entryDir, "index.ts"), baseDir: entryDir, path: join(entryDir, "index.ts") } },
+  ]);
+  setup(byFile.pi as never, deps().deps);
+  const byFileSetup = uiCtx({ confirm: [true] });
+  await byFile.command("telegram-setup", bridge.path, byFileSetup.ctx);
+  assert.match(byFileSetup.notes.join("\n"), /pi-messaging-bridge.*\/messaging:2/s);
+  assert.deepEqual(byFileSetup.asked, []);
 });
 
 test("an unrelated /messaging prompt or extension does not block /telegram-setup or warn on startup", posix, async () => {
