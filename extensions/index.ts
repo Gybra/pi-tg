@@ -37,6 +37,8 @@ export default function (pi: ExtensionAPI): void {
 
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 const NOT_SET_UP = "Telegram is not set up in Pi yet: the user can run /telegram-setup. Nothing was sent.";
+const BRIDGE_CONFLICT =
+  "pi-messaging-bridge is installed: remove pi-tg (pi remove npm:@gybra/pi-tg), restart Pi, and manage Telegram from /messaging instead (any existing bridge is reused).";
 
 function describe(s: BridgeStatus, pairing: string): string {
   const bridge = s.running ? s.state.replaceAll("_", " ") : "not running";
@@ -55,6 +57,8 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   const guardPaths = { dataDir: deps.dataDir(), installDir, configFile: configPath(deps.agentDir) };
 
   const bridgePath = async () => (await loadConfig(configPath(deps.agentDir)).catch(() => null))?.bridgePath;
+  // pi-messaging-bridge yields Telegram to pi-tg when both are loaded, so keep working here and warn instead of deadlocking.
+  const hasMessagingBridge = () => pi.getCommands().some((c) => c.name === "messaging");
 
   async function getClient(path: string): Promise<BridgeClient> {
     client ??= await deps.connect(path);
@@ -99,6 +103,12 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
 
   pi.on("session_start", async (_event, ctx) => {
     signer ??= deps.createSigner();
+    if (hasMessagingBridge()) {
+      ctx.ui.notify(
+        "pi-messaging-bridge is also installed, so it leaves Telegram to pi-tg. Remove pi-tg (pi remove npm:@gybra/pi-tg) and restart Pi to manage Telegram from /messaging — any existing bridge is reused.",
+        "warning",
+      );
+    }
     try {
       const config = await loadConfig(configPath(deps.agentDir));
       if (config) await registerBridge(ctx, config.bridgePath);
@@ -193,6 +203,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   pi.registerCommand("telegram-setup", {
     description: "Set up Telegram for Pi step by step: install the bridge, create API credentials, log in and start it",
     handler: async (args, ctx) => {
+      if (hasMessagingBridge()) return ctx.ui.notify(BRIDGE_CONFLICT, "warning");
       if (!interactive(ctx)) return ctx.ui.notify("Telegram setup needs Pi's interactive terminal.", "error");
       try {
         const path = await chooseBridge(ctx, args.trim());

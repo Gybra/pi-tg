@@ -81,6 +81,10 @@ The approval key exists only in the running Pi process and is never written to d
 
 To send a file, ask Pi to copy it into the bridge's `outbox` folder and send it; every file is reviewed before it is sent. Received files that Pi downloads, such as voice messages, are saved in the bridge's `downloads` folder, where Pi can open them for you. Both folders are in the bridge's data directory, shown by `/telegram-status` or `tg-mcp status`.
 
+## If you use pi-messaging-bridge
+
+[pi-messaging-bridge](https://github.com/Gybra/pi-messaging-bridge) manages WhatsApp, Telegram, Gmail and Asana in one package with the same bridge and approval, so do not install both on one machine. If both are installed, `pi-messaging-bridge` leaves Telegram to `pi-tg` so an existing setup keeps working, while `pi-tg` warns on startup and blocks `/telegram-setup`. To switch without logging in again, remove `pi-tg` (`pi remove npm:@gybra/pi-tg`), restart Pi and connect the `default` account in `/messaging`: it offers to reuse the bridge `pi-tg` installed.
+
 ## Security notes
 
 - The bridge enforces approval. Disabling this extension never lets a message through; it only removes the way to approve one.

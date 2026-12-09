@@ -67,7 +67,7 @@ function statefulBridge(initial: Partial<State> = {}) {
   };
 }
 
-function fakePi() {
+function fakePi(extraCommands: string[] = []) {
   const handlers = new Map<string, Handler>();
   const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
   const registered: unknown[] = [];
@@ -88,6 +88,9 @@ function fakePi() {
     },
     registerCommand(name: string, options: { handler: (args: string, ctx: unknown) => Promise<void> }) {
       commands.set(name, options.handler);
+    },
+    getCommands() {
+      return [...commands.keys(), ...extraCommands].map((name) => ({ name }));
     },
   };
   return {
@@ -427,4 +430,32 @@ test("/telegram-uninstall removes a bridge the extension downloaded, never one t
   await command("telegram-uninstall", "", uiCtx({ confirm: [true, false, false] }).ctx);
   assert.equal(existsSync(join(d.deps.agentDir, "pi-tg-bridge")), false);
   assert.equal(existsSync(bridge.path), true);
+});
+
+test("when pi-messaging-bridge is installed, warns on startup, blocks /telegram-setup, and keeps existing setups working", posix, async () => {
+  const d = deps();
+  const bridge = statefulBridge({ running: true, configured: true, loggedIn: true, autostart: true });
+  const { pi, command, emit, registered } = fakePi(["messaging"]);
+  setup(pi as never, d.deps);
+
+  // Unconfigured: /telegram-setup is blocked without writing config, asking prompts or calling the bridge.
+  const setupUi = uiCtx({ confirm: [true] });
+  await command("telegram-setup", bridge.path, setupUi.ctx);
+  assert.match(setupUi.notes.join("\n"), /pi-messaging-bridge.*pi remove npm:@gybra\/pi-tg.*\/messaging/s);
+  assert.deepEqual(setupUi.asked, []);
+  assert.deepEqual(registered, []);
+  assert.deepEqual(bridge.commands(), []);
+  assert.equal(existsSync(configFile(d)), false);
+
+  // Already configured: session_start warns AND still registers the bridge (no deadlock with pi-messaging-bridge).
+  configure(d, bridge.path);
+  const startUi = uiCtx();
+  await emit("session_start", start, startUi.ctx);
+  assert.match(startUi.notes.join("\n"), /pi-messaging-bridge.*pi remove npm:@gybra\/pi-tg.*\/messaging/s);
+  assert.equal(registered.length, 1);
+
+  // /telegram-status remains usable.
+  const statusUi = uiCtx();
+  await command("telegram-status", "", statusUi.ctx);
+  assert.match(statusUi.notes.join("\n"), /online.*logged in/s);
 });
