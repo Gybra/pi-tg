@@ -10,21 +10,14 @@ const COMMAND_TOOLS = new Set(["bash", "powershell"]);
 // The bridge data directory as written with ~, $HOME or %LOCALAPPDATA%, on each OS.
 const DATA_DIR_SUFFIXES = ["application support/tg-mcp", ".local/share/tg-mcp", "appdata/local/tg-mcp", "localappdata/tg-mcp"];
 // Bridge commands that pair an approver, store credentials, log in or out, or delete data.
-const PROTECTED_COMMAND = /(^|[\s/"'])pair-pi\b|tg-mcp(\.exe)?["']?\s+(set-app|login|logout|uninstall|setup)\b/;
+const PROTECTED_COMMAND = /(^|[\s/"'])pair-pi\b|tg-mcp(\.exe)?["']?\s+(--instance\s+\S+\s+)?(set-app|login|logout|uninstall|setup)\b/;
 
 // "/./" is dropped here: unlike "dir/..", it can never hide a path across a shell operator.
 const normalize = (s: string) => s.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/\.(?=\/)/g, "").toLowerCase();
-// The same text with "." and "dir/.." segments resolved. A segment may hold spaces but never crosses
-// a quote or a shell operator, so a redirection cannot hide a protected path.
-function resolveSegments(text: string): string {
-  const end = "(?=[/\\s\"'`;|&<>]|$)";
-  let resolved = text.replace(new RegExp(`/\\.${end}`, "g"), "");
-  for (let before = ""; before !== resolved; ) {
-    before = resolved;
-    resolved = resolved.replace(new RegExp(`/(?!\\.\\.${end})[^/"'\`;|&<>\\n]+/\\.\\.${end}`), "");
-  }
-  return resolved;
-}
+// A ".." path segment, and the bridge's folder name (with an optional "-NAME" instance suffix) as a word,
+// so $env:LOCALAPPDATA and similar spellings count too.
+const DOT_DOT = /(^|[/\s"'=])\.\.($|[/\s"';|&<>])/;
+const DATA_NAME = /(^|[^a-z0-9_.-])tg-mcp(-[a-z0-9-]+)?($|[^a-z0-9_.-])/;
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Returns why the call is blocked, or undefined when it may run. */
@@ -35,7 +28,15 @@ export function protectedToolCall(event: { toolName: string; input: Record<strin
   const dataRoots = [normalize(paths.dataDir), ...DATA_DIR_SUFFIXES].filter(Boolean);
   // The install directory and config file also match by name, so ~ or $HOME spellings are caught.
   const protectedRoots = [...dataRoots, normalize(paths.installDir), normalize(paths.configFile), "pi-tg-bridge", "pi-tg.json"].filter(Boolean);
-  // The text as written and with its segments resolved: either one reaching a protected path blocks the call.
+  // The names of the folders that hold the data directory ("share", "Application Support", "Local"…).
+  const parents = [...DATA_DIR_SUFFIXES, normalize(paths.dataDir)]
+    .filter(Boolean)
+    .map((dir) => dir.slice(0, dir.lastIndexOf("/")))
+    .map((parent) => new RegExp(`(^|[^a-z0-9_])${escapeRegExp(parent.slice(parent.lastIndexOf("/") + 1))}($|[^a-z0-9_])`));
+  // ".." can join a parent folder and the bridge's folder in endless spellings (spaces, quotes,
+  // nested shells, detours such as ".local/bin/../share"). Instead of resolving them, text with a
+  // ".." segment that names the bridge's folder and the folder holding it is blocked.
+  const viaDotDot = (text: string) => DOT_DOT.test(text) && DATA_NAME.test(text) && parents.some((parent) => parent.test(text));
   const exposes = (written: string): boolean => {
     let text = written;
     // The outbox holds files staged for sending (each still reviewed by the user) and
@@ -44,10 +45,13 @@ export function protectedToolCall(event: { toolName: string; input: Record<strin
     for (const root of dataRoots) {
       text = text.replace(new RegExp(`${escapeRegExp(root)}/(?:outbox|downloads)(?:/[^\\s"'\`;|&<>]*)?`, "g"), (match) => (match.includes("..") ? match : ""));
     }
-    return protectedRoots.some((root) => text.includes(root)) || (field === "command" && PROTECTED_COMMAND.test(text));
+    return protectedRoots.some((root) => text.includes(root)) || (field === "command" && PROTECTED_COMMAND.test(text)) || viaDotDot(text);
   };
-  const text = normalize(value);
-  if (exposes(text) || exposes(resolveSegments(text))) {
+  // Also checked as the shell reads it: paths without quotes (`sh'a're`), commands also without
+  // backslashes (`tg-mcp \\logout`).
+  const unquoted = normalize(value.replace(/["']/g, ""));
+  const bare = normalize(value.replace(/["'\\]/g, ""));
+  if (exposes(normalize(value)) || exposes(unquoted) || (field === "command" && PROTECTED_COMMAND.test(bare))) {
     return "Blocked: the Telegram bridge's session, credentials, login and pairing are off limits to the model. Only the bridge's outbox and downloads folders may be used. Ask the user to do this themselves.";
   }
   return undefined;

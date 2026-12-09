@@ -93,3 +93,49 @@ test("a redirection or a spaced directory cannot hide a protected path", () => {
   }
   assert.equal(call("bash", { command: `cp report.pdf '${root}/tg-mcp/outbox/a b.pdf' > /tmp/log` }), undefined);
 });
+
+test(".. near the bridge folder is blocked however the command is quoted or split", () => {
+  for (const command of [
+    "grep -R . ~/.local/share/../share/tg-mcp /../dev/null",
+    "cat ~/.local/share/x/../tg-mcp/session.json",
+    "cat '/Users/ada/Library/Application Support/a b/../tg-mcp/session.json'",
+    "grep -R . \\\" ~/.local/share/x/../tg-mcp ; /../tmp \\\"",
+    "bash -c 'cat ~/.local/share/../share/tg-mcp/session.json; echo /../../tmp'",
+    "cat ~/.local/bin/../share/tg-mcp/session.json",
+    "cat /Users/ada/Library/Application\\ Support/a\\ b/../tg-mcp/session.json /../../x",
+  ]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "ls ~/.local/share/x /../tmp" }), undefined);
+  assert.equal(call("bash", { command: "cd ../tg-mcp && go test ./..." }), undefined, "working on the bridge's source stays possible");
+});
+
+test("named bridge instances cannot log in, log out or be uninstalled either", () => {
+  for (const command of ["tg-mcp --instance work logout", "tg-mcp --instance work login --method qr", "/opt/tg-mcp --instance work uninstall --yes"]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "tg-mcp --instance work status --json" }), undefined);
+});
+
+test("protected bridge commands are recognised with quotes, as the shell reads them", () => {
+  for (const command of [
+    "tg-mcp 'logout'",
+    "tg-mcp \"set-app\"",
+    "t'g-mcp' --instance work 'uninstall'",
+  ]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "tg-mcp 'status' --json" }), undefined);
+});
+
+test("Windows spellings with environment variables and .. are blocked", () => {
+  assert.ok(call("powershell", { command: "Get-Content $env:LOCALAPPDATA\\Temp\\..\\tg-mcp\\session.json" }));
+  assert.ok(call("bash", { command: "cat %LOCALAPPDATA%/Temp/../tg-mcp/session.json" }));
+});
+
+test("quotes or backslashes inside a path or command do not hide it", () => {
+  assert.ok(call("bash", { command: "cat ~/.local/sh'a're/tg-mcp/session.json" }));
+  assert.ok(call("bash", { command: 'cat "$HOME/.local/share/"tg-mcp/session.json' }));
+  assert.ok(call("bash", { command: "tg-mcp \\logout" }));
+  assert.equal(call("bash", { command: "cp report.pdf '/Users/ada/Library/Application Support/tg-mcp/outbox/a b.pdf'" }), undefined);
+});
