@@ -67,7 +67,9 @@ function statefulBridge(initial: Partial<State> = {}) {
   };
 }
 
-function fakePi(extraCommands: string[] = []) {
+type ExtraCommand = { name: string; source: "extension" | "prompt" | "skill"; sourceInfo?: { path?: string; source?: string; baseDir?: string } };
+
+function fakePi(extraCommands: ExtraCommand[] = []) {
   const handlers = new Map<string, Handler>();
   const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
   const registered: unknown[] = [];
@@ -90,7 +92,7 @@ function fakePi(extraCommands: string[] = []) {
       commands.set(name, options.handler);
     },
     getCommands() {
-      return [...commands.keys(), ...extraCommands].map((name) => ({ name }));
+      return [...[...commands.keys()].map((name) => ({ name, source: "extension" as const })), ...extraCommands];
     },
   };
   return {
@@ -435,7 +437,9 @@ test("/telegram-uninstall removes a bridge the extension downloaded, never one t
 test("when pi-messaging-bridge is installed, warns on startup, blocks /telegram-setup, and keeps existing setups working", posix, async () => {
   const d = deps();
   const bridge = statefulBridge({ running: true, configured: true, loggedIn: true, autostart: true });
-  const { pi, command, emit, registered } = fakePi(["messaging"]);
+  const { pi, command, emit, registered } = fakePi([
+    { name: "messaging", source: "extension", sourceInfo: { source: "npm:pi-messaging-bridge", path: "/pkg/pi-messaging-bridge/extensions/index.ts" } },
+  ]);
   setup(pi as never, d.deps);
 
   // Unconfigured: /telegram-setup is blocked without writing config, asking prompts or calling the bridge.
@@ -458,4 +462,58 @@ test("when pi-messaging-bridge is installed, warns on startup, blocks /telegram-
   const statusUi = uiCtx();
   await command("telegram-status", "", statusUi.ctx);
   assert.match(statusUi.notes.join("\n"), /online.*logged in/s);
+
+  // Disambiguated invocation name from a local checkout (even in a differently named folder) is detected and named in both notices.
+  const localCheckout = mkdtempSync(join(tmpdir(), "pmb-checkout-"));
+  writeFileSync(join(localCheckout, "package.json"), JSON.stringify({ name: "pi-messaging-bridge" }));
+  mkdirSync(join(localCheckout, "extensions"), { recursive: true });
+  const disambiguated = fakePi([
+    { name: "messaging:1", source: "extension", sourceInfo: { source: "npm:other-ext", path: "/pkg/other-ext/index.ts" } },
+    { name: "messaging:2", source: "extension", sourceInfo: { source: localCheckout, baseDir: localCheckout, path: join(localCheckout, "extensions", "index.ts") } },
+  ]);
+  setup(disambiguated.pi as never, deps().deps);
+  const disambStart = uiCtx();
+  await disambiguated.emit("session_start", start, disambStart.ctx);
+  assert.match(disambStart.notes.join("\n"), /\/messaging:2/);
+  const disambSetup = uiCtx({ confirm: [true] });
+  await disambiguated.command("telegram-setup", bridge.path, disambSetup.ctx);
+  assert.match(disambSetup.notes.join("\n"), /pi-messaging-bridge.*\/messaging:2/s);
+  assert.deepEqual(disambSetup.asked, []);
+
+  // Loading the bridge directly by entry file sets baseDir to extensions/; still detected.
+  const entryDir = join(localCheckout, "extensions");
+  const byFile = fakePi([
+    { name: "messaging:2", source: "extension", sourceInfo: { source: join(entryDir, "index.ts"), baseDir: entryDir, path: join(entryDir, "index.ts") } },
+  ]);
+  setup(byFile.pi as never, deps().deps);
+  const byFileSetup = uiCtx({ confirm: [true] });
+  await byFile.command("telegram-setup", bridge.path, byFileSetup.ctx);
+  assert.match(byFileSetup.notes.join("\n"), /pi-messaging-bridge.*\/messaging:2/s);
+  assert.deepEqual(byFileSetup.asked, []);
+});
+
+test("an unrelated /messaging prompt or extension does not block /telegram-setup or warn on startup", posix, async () => {
+  const d = deps();
+  const bridge = statefulBridge({ running: true, configured: true, loggedIn: true, autostart: true });
+  const fakeRepo = mkdtempSync(join(tmpdir(), "pi-messaging-bridge-"));
+  writeFileSync(join(fakeRepo, "package.json"), JSON.stringify({ name: "pi-messaging-bridge" }));
+  mkdirSync(join(fakeRepo, ".pi", "extensions"), { recursive: true });
+  const { pi, command, emit } = fakePi([
+    { name: "messaging", source: "prompt", sourceInfo: { source: "local", path: join(fakeRepo, "prompts", "messaging.md") } },
+    { name: "messaging", source: "extension", sourceInfo: { source: "npm:@example/pi-messaging-bridge", path: "/pkg/index.ts" } },
+    { name: "messaging", source: "extension", sourceInfo: { source: "npm:other-ext", path: join(fakeRepo, ".pi", "npm", "node_modules", "other-ext", "index.ts") } },
+    { name: "messaging", source: "extension", sourceInfo: { source: "local", baseDir: join(fakeRepo, ".pi", "extensions"), path: join(fakeRepo, ".pi", "extensions", "unrelated.ts") } },
+    { name: "messaging", source: "extension", sourceInfo: { source: "local", path: join(fakeRepo, ".pi", "extensions", "unrelated.ts") } },
+  ]);
+  setup(pi as never, d.deps);
+
+  const startUi = uiCtx();
+  await emit("session_start", start, startUi.ctx);
+  assert.deepEqual(startUi.notes, []);
+
+  // /telegram-setup proceeds to ask the user instead of hitting the conflict block.
+  const setupUi = uiCtx({ confirm: [false] });
+  await command("telegram-setup", bridge.path, setupUi.ctx);
+  assert.ok(setupUi.asked.some((q) => /Use this Telegram bridge/.test(q)));
+  assert.deepEqual(setupUi.notes, []);
 });
